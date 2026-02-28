@@ -1,63 +1,101 @@
-# Strawberry GraphQL Subgraph Template
+# Strawberry GraphQL + Hamilton Subgraph Template
 
-This template can be used to quickly create an [Apollo Federation] subgraph with
-[Strawberry GraphQL].
+This template creates an [Apollo Federation] subgraph with
+[Strawberry GraphQL] and [Apache Hamilton] for DAG-based business logic.
 
 ## Getting started
 
-To get started, install [rover] and then run the following commands:
-
 ```shell
+# Clone/scaffold
 rover template use -t subgraph-python-strawberry-fastapi
-```
 
-## What's included
-
-- A basic, [Apollo Federation] subgraph with simple examples for queries,
-  entities, and mutations.
-- Example tests in the `tests` directory.
-- GitHub Actions workflows which will:
-  - Run `pytest` on every push.
-  - Check the schema against Apollo Studio on every push.
-  - Publish the subgraph to Apollo Studio on every push to the `main` branch.
-
-## Next Steps
-
-You can now run the following commands to get started:
-
-```bash
+# Set up Python environment
 python -m venv .virtualenv
 source .virtualenv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
+
+# (Optional) Install graphviz for DAG visualization
+brew install graphviz  # macOS
 ```
 
 ### Running the server
-
-To run the server, run:
 
 ```bash
 uvicorn main:app --reload
 ```
 
-### Apollo Studio Configuration
+Visit [http://localhost:8000](http://localhost:8000) for the Apollo Sandbox GraphQL IDE.
 
-The GitHub actions for this template are configured to publish the subgraph to Apollo Studio. But they are disabled by default. To enable them, you'll need to add the following secrets to your repository:
+### Running tests
 
-- `APOLLO_KEY`: An Apollo Studio API key for the supergraph to enable schema
-  checks and publishing of the subgraph.
-- `APOLLO_GRAPH_REF`: The name of the graph in Apollo Studio to publish the
-  subgraph to. This should be in the format `graph-name@variant-name`.
-- `PRODUCTION_URL`: The URL of the deployed subgraph that the supergraph gateway
-  will route to.
-- `SUBGRAPH_NAME`: The name of the subgraph in Apollo Studio.
+```bash
+python -m pytest tests/ -v
+```
 
-And remove the `if: false` from the `publish` step in the `publish-schema.yml`
-and `check-schema.yml` workflows.
+## What's included
 
-### Subgraph security
+- **Strawberry GraphQL** schema with queries, mutations, entities, and
+  [Apollo Federation] support.
+- **Apache Hamilton** DAG powering all resolvers — business logic lives in
+  pure functions (`api/thing_dag.py`), not in resolver code.
+- **DAG visualization** via both a GraphQL query (`visualizeDag`) and a
+  REST endpoint (`POST /visualize`), returning base64-encoded PNG images.
+- Example tests and GitHub Actions CI workflows.
 
-Typically, you do not want to allow the public to query your subgraph. To configure the subgraph to only accept requests from your Router, send the `Router-Authorization` header [from your Cloud router](https://www.apollographql.com/docs/graphos/routing/cloud-configuration#managing-secrets) and set the `ROUTER_SECRET` environment variable wherever you deploy this to.
+## Architecture
+
+```
+api/
+├── thing_dag.py   # Hamilton node functions (pure business logic)
+└── schema.py      # Strawberry types + resolvers (call Hamilton driver)
+main.py            # FastAPI app, GraphQL router, REST /visualize endpoint
+```
+
+### Hamilton DAG
+
+[Apache Hamilton](https://hamilton.dagworks.io/) lets you express
+computation as a directed acyclic graph of pure Python functions.
+Each function's **parameter names** define its upstream dependencies —
+Hamilton wires them automatically.
+
+**Example multi-node DAG** (`allThingsDoubleIncrement`):
+
+```
+all_things → all_things_incremented → all_things_incremented_again
+```
+
+### Adding new DAG nodes
+
+1. Add a function to `api/thing_dag.py`.
+2. Add a corresponding Strawberry field/mutation in `api/schema.py` that
+   calls `_driver.execute(["your_node_name"], inputs={...})`.
+3. (Optional) Add the mapping in `_VIZ_MAP` to enable visualization.
+
+### DAG Visualization
+
+**GraphQL** — query `visualizeDag(endpointPath: "allThingsDoubleIncrement")`
+to get a base64 PNG string.
+
+**REST** — `POST /visualize` with body `{"endpoint_path": "allThingsDoubleIncrement"}`
+to get `{"image_base64": "..."}`.
+
+> Requires `graphviz` system package. Core GraphQL works without it.
+
+## Apollo Studio Configuration
+
+Add these repository secrets to enable schema checks/publishing:
+
+- `APOLLO_KEY` — Apollo Studio API key
+- `APOLLO_GRAPH_REF` — `graph-name@variant-name`
+- `PRODUCTION_URL` — deployed subgraph URL
+- `SUBGRAPH_NAME` — subgraph name in Apollo Studio
+
+## Subgraph security
+
+Set the `ROUTER_SECRET` environment variable and send the
+`Router-Authorization` header from your router to restrict public access.
 
 [apollo federation]: https://www.apollographql.com/docs/federation/
 [strawberry graphql]: https://strawberry.rocks/
+[apache hamilton]: https://hamilton.dagworks.io/
 [rover]: https://www.apollographql.com/docs/rover/getting-started
