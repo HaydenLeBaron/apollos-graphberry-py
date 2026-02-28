@@ -1,53 +1,27 @@
 """
 api/schema.py — Strawberry GraphQL schema wired to Hamilton DAGs.
 
-Resolvers delegate to hamilton.driver.execute() so that all business logic
+Resolvers delegate to ``HamiltonSchema.resolve()`` so that all business logic
 lives in pure Hamilton node functions (api/thing_dag.py).
-
-The `hamilton_resolve` helper eliminates boilerplate: pass a DAG function
-reference and inputs, get back the executed result — no magic strings.
 """
 
 from __future__ import annotations
 
-import base64
-from typing import Any, Callable, Optional
+from typing import Optional
 
 import strawberry
-from hamilton import driver
 from strawberry.schema_directive import Location
 
 from api import thing_dag
+from api.hamilton_strawberry import HamiltonSchema
 
 
 # ---------------------------------------------------------------------------
-# Hamilton Driver (built once at import time)
+# Hamilton integration (single instance, used by main.py too)
 # ---------------------------------------------------------------------------
-_driver = driver.Builder().with_modules(thing_dag).build()
+hamilton = HamiltonSchema(thing_dag)
 
 
-def hamilton_resolve(dag_func: Callable, inputs: dict[str, Any] | None = None) -> Any:
-    """Execute a single Hamilton node by function reference and return its result.
-
-    Eliminates repeated driver.execute / dict-lookup boilerplate.
-    """
-    result = _driver.execute([dag_func.__name__], inputs=inputs or {})
-    return result[dag_func.__name__]
-
-
-# Visualization map: DAG function → its Hamilton final vars.
-# Keyed by function reference so callers never need raw strings.
-_VIZ_FUNCS: list[Callable] = [
-    thing_dag.thing_by_id,
-    thing_dag.all_things,
-    thing_dag.all_things_incremented_again,
-    thing_dag.create_thing,
-]
-_VIZ_MAP: dict[str, list[str]] = {
-    fn.__name__: [fn.__name__] for fn in _VIZ_FUNCS
-}
-
-# FIXME: this is unsafe.
 def _dict_to_thing(d: dict) -> "Thing":
     """Convert a raw dict from the DAG into a Strawberry Thing."""
     return Thing(id=strawberry.ID(d["id"]), name=d["name"], val=d["val"])
@@ -79,7 +53,7 @@ class Thing:
     @classmethod
     def resolve_reference(cls, **representation) -> "Thing":
         id_ = strawberry.ID(representation["id"])
-        data = hamilton_resolve(thing_dag.thing_by_id, {"id": str(id_)})
+        data = hamilton.resolve(thing_dag.thing_by_id, {"id": str(id_)})
         if data is None:
             return cls(id=id_, name="Thing", val=666)
         return _dict_to_thing(data)
@@ -93,7 +67,7 @@ class Query:
     @strawberry.field
     def thing(self, id: strawberry.ID) -> Optional[Thing]:
         """Look up a single Thing by ID (backed by Hamilton DAG)."""
-        data = hamilton_resolve(thing_dag.thing_by_id, {"id": str(id)})
+        data = hamilton.resolve(thing_dag.thing_by_id, {"id": str(id)})
         if data is None:
             return None
         return _dict_to_thing(data)
@@ -101,7 +75,7 @@ class Query:
     @strawberry.field
     def things(self) -> list[Thing]:
         """Return all Things (backed by Hamilton DAG)."""
-        return [_dict_to_thing(d) for d in hamilton_resolve(thing_dag.all_things)]
+        return [_dict_to_thing(d) for d in hamilton.resolve(thing_dag.all_things)]
 
     @strawberry.field
     def all_things_increment_again(self) -> list[Thing]:
@@ -112,7 +86,7 @@ class Query:
         """
         return [
             _dict_to_thing(d)
-            for d in hamilton_resolve(thing_dag.all_things_incremented_again)
+            for d in hamilton.resolve(thing_dag.all_things_incremented_again)
         ]
 
     @strawberry.field
@@ -121,18 +95,7 @@ class Query:
 
         Pass the Hamilton DAG function name (e.g. "all_things_incremented_again").
         """
-        final_vars = _VIZ_MAP.get(endpoint_path)
-        if not final_vars:
-            return f"error: unknown endpoint '{endpoint_path}'"
-        try:
-            viz = _driver.visualize_execution(
-                final_vars,
-                inputs={},
-                render_kwargs={"view": False},
-            )
-            return base64.b64encode(viz.pipe(format="png")).decode("utf-8")
-        except Exception as e:
-            return f"error: {e}"
+        return hamilton.visualize(endpoint_path)
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +106,7 @@ class Mutation:
     @strawberry.mutation
     def create_thing(self, name: str, val: int = 0) -> Thing:
         """Create a new Thing (backed by Hamilton DAG)."""
-        data = hamilton_resolve(thing_dag.create_thing, {"name": name, "val": val})
+        data = hamilton.resolve(thing_dag.create_thing, {"name": name, "val": val})
         return _dict_to_thing(data)
 
 
